@@ -931,13 +931,13 @@ static float hook_AMotionEvent_getY(const void *ev, size_t idx) {
 
 /* --- Vulkan loader proxy: fix VK_SUBOPTIMAL_KHR swapchain rebuild loop & WSI A/B knobs --- */
 static void *g_real_vk = NULL;
-static _Atomic(PFN_vkGetInstanceProcAddr) g_real_gipa = NULL;
-static _Atomic(PFN_vkGetDeviceProcAddr)   g_real_gdpa = NULL;
-static _Atomic(PFN_vkCreateSwapchainKHR)  g_real_CreateSwapchainKHR = NULL;
-static _Atomic(PFN_vkAcquireNextImageKHR) g_real_AcquireNextImageKHR = NULL;
-static _Atomic(PFN_vkAcquireNextImage2KHR) g_real_AcquireNextImage2KHR = NULL;
-static _Atomic(PFN_vkQueuePresentKHR)     g_real_QueuePresentKHR = NULL;
-static _Atomic(PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) g_real_GetSurfCapsKHR = NULL;
+static _Atomic(PFN_vkGetInstanceProcAddr) g_real_gipa;
+static _Atomic(PFN_vkGetDeviceProcAddr)   g_real_gdpa;
+static _Atomic(PFN_vkCreateSwapchainKHR)  g_real_CreateSwapchainKHR;
+static _Atomic(PFN_vkAcquireNextImageKHR) g_real_AcquireNextImageKHR;
+static _Atomic(PFN_vkAcquireNextImage2KHR) g_real_AcquireNextImage2KHR;
+static _Atomic(PFN_vkQueuePresentKHR)     g_real_QueuePresentKHR;
+static _Atomic(PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) g_real_GetSurfCapsKHR;
 static atomic_int g_vk_swap_cnt = 0;
 static atomic_long g_vk_pres_cnt = 0;
 static atomic_long g_vk_subopt_cnt = 0;
