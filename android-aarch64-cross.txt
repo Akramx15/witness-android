@@ -1,0 +1,32 @@
+# Meson cross file: aarch64 Android (API 26), NDK 26.1.10909125
+# Used for BOTH libdrm and mesa. clang.exe (not the NDK .cmd/.sh wrapper) because
+# meson spawns compilers with CreateProcess and cannot exec a shebang script.
+[binaries]
+c = 'C:/Users/A/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'
+cpp = 'C:/Users/A/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe'
+ar = 'C:/Users/A/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe'
+ranlib = 'C:/Users/A/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ranlib.exe'
+strip = 'C:/Users/A/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe'
+pkg-config = 'C:/Users/A/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin/pkgconf.exe'
+
+[properties]
+needs_exe_wrapper = true
+# deps install with prefix=/usr + destdir, so pkg-config's /usr paths are rewritten
+# onto this sysroot root (meson cross builds reject a C:/ prefix)
+sys_root = 'C:/Users/A/Projects/witness-android/deps-android-arm64'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[built-in options]
+# host (target) flags; the clang driver infers the NDK sysroot from its own location
+c_args = ['--target=aarch64-linux-android26', '-DANDROID', '-D__ANDROID_API__=26', '-fPIC', '-O2']
+cpp_args = ['--target=aarch64-linux-android26', '-DANDROID', '-D__ANDROID_API__=26', '-fPIC', '-O2']
+c_link_args = ['--target=aarch64-linux-android26']
+cpp_link_args = ['--target=aarch64-linux-android26']
+c_std = 'c11'
+cpp_std = 'c++17'
+buildtype = 'release'

@@ -1,0 +1,12 @@
+diff --git a/src/freedreno/tests/check_xml_includes.awk b/src/freedreno/tests/check_xml_includes.awk
+index 6a1dd02..c67facf 100755
+--- a/src/freedreno/tests/check_xml_includes.awk
++++ b/src/freedreno/tests/check_xml_includes.awk
+@@ -30,6 +30,7 @@ FNR == 1 {
+     }
+ 
+     relpath = FILENAME
++    gsub(/\\/, "/", relpath)   # Windows: FILENAME arrives with backslashes
+     sub(/^.*src\/freedreno\//, "src/freedreno/", relpath)
+     if (relpath in allowed) {
+         nextfile

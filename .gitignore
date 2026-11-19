@@ -1,0 +1,44 @@
+# build trees — regenerable (see BUILD_STATUS.md)
+/build-mesa/
+/build-drm/
+/build-zlib/
+/build-loader/
+/build-vkh/
+/inst-vkh/
+/deps-android-arm64/
+/mesa/
+/libdrm/
+/zlib/
+/vkh/
+/vkl/
+/.venv/
+/.tools/
+build-*.log
+clean-build.log
+build-*.txt
+clean-*.txt
+game_log_latest.txt
+
+# artifacts: APKs, native libs, obb — never in git
+/builds/
+/out/
+*.apk
+*.idsig
+*.obb
+*.so
+*.a
+
+# scratch dumps pulled from the device (large, regenerable)
+maps_*.txt
+dynsym.txt
+relocs.txt
+cap_xrefs.txt
+obb_list.txt
+syms.txt
+eng0*.txt
+frida_*.txt
+
+# editor / OS
+Thumbs.db
+.DS_Store
+__pycache__/

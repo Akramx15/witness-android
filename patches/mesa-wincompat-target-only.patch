@@ -1,0 +1,17 @@
+diff --git a/meson.build b/meson.build
+index 59d30c8..96c0044 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2194,9 +2194,9 @@ if build_machine.system() == 'windows'
+ 
+   prog_flex = find_program('win_flex', required : false)
+   if prog_flex.found()
+-    # windows compatibility (uses <io.h> instead of <unistd.h> and _isatty,
+-    # _fileno functions)
+-    prog_flex = [prog_flex, '--wincompat']
++    # --wincompat emits <io.h> and _isatty/_fileno, which is only valid when the
++    # *target* is Windows: when cross-compiling (e.g. Android) it breaks the build.
++    prog_flex = [prog_flex] + (host_machine.system() == 'windows' ? ['--wincompat'] : [])
+   else
+     prog_flex = [find_program('flex', 'lex', required : needs_flex_bison, disabler : true)]
+   endif
