@@ -91,6 +91,9 @@ Set `SRC` at the top of `cycle.sh` to your base APK path.
 Bulk experiments: `src/loop.sh` runs a variant table (binary patch × exit-suppression flag) and
 appends to `plans/loop_results.md`; `src/gate_run*.sh` are single-purpose probes.
 
+Read a log through `src/triage.sh` (3000 lines → ~25): stage reached, last frame, unique asset
+failures, GL histogram, exit frames, peak RSS. Never paste a raw log into a conversation.
+
 ## What we change in the game
 
 | id | target | change |
