@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "rea": {
+      "command": "C:\\tools\\node-v24.22.3-win-x64\\node.exe",
+      "args": [
+        "--max-old-space-size=8192",
+        "C:\\tools\\rea-mcp\\node_modules\\rea-agents\\scripts\\rea.mjs",
+        "mcp"
+      ],
+      "env": {
+        "GHIDRA_INSTALL_DIR": "C:\\tools\\ghidra_12.1.4_PUBLIC",
+        "GHIDRA_MAXMEM": "8G",
+        "GHIDRA_HEADLESS_MAXMEM": "8G",
+        "REA_GHIDRA_STARTUP_TIMEOUT_MS": "900000",
+        "NODE_OPTIONS": "--max-old-space-size=8192",
+        "JAVA_HOME": "C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.10.7-hotspot",
+        "REA_ADB_PATH": "C:\\Users\\<USER>\\AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe",
+        "REA_JADX_MCP_JAR": "C:\\tools\\rea-engines\\jadx-headless-mcp-0.7.1-all.jar",
+        "REA_APKTOOL_COMMAND": "C:\\tools\\rea-engines\\apktool.bat",
+        "REA_MCP_INPUT_SCHEMA_PROFILE": "compact"
+      }
+    }
+  }
+}

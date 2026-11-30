@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "rea": {
+      "command": "/usr/bin/node",
+      "args": [
+        "--max-old-space-size=8192",
+        "/home/<USER>/.local/bin/rea",
+        "mcp"
+      ],
+      "env": {
+        "GHIDRA_INSTALL_DIR": "/home/<USER>/.local/share/rea/ghidra/ghidra_12.2_PUBLIC",
+        "GHIDRA_MAXMEM": "8G",
+        "GHIDRA_HEADLESS_MAXMEM": "8G",
+        "REA_GHIDRA_STARTUP_TIMEOUT_MS": "900000",
+        "NODE_OPTIONS": "--max-old-space-size=8192",
+        "JAVA_HOME": "/usr/lib/jvm/java-25-openjdk",
+        "REA_ADB_PATH": "/usr/bin/adb",
+        "REA_APKTOOL_COMMAND": "/home/<USER>/.local/bin/apktool",
+        "REA_GDB_COMMAND": "/usr/bin/gdb",
+        "REA_JADX_MCP_JAR": "/home/<USER>/.local/share/rea/android/jadx-headless-mcp-0.7.1-all.jar",
+        "REA_KUNA_COMMAND": "/home/<USER>/.local/share/rea/kuna/kuna-v1.998-linux-x86_64/kuna",
+        "REA_OBJDUMP_COMMAND": "/usr/bin/objdump",
+        "REA_RIZIN_COMMAND": "/home/<USER>/.local/share/rea/rizin/bin/rizin",
+        "REA_WABT_BIN_DIRECTORY": "/home/<USER>/.local/share/rea/wabt/wabt-1.0.42/bin",
+        "REA_MCP_INPUT_SCHEMA_PROFILE": "compact"
+      }
+    }
+  }
+}
