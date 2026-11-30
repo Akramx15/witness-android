@@ -1,35 +1,44 @@
 #!/usr/bin/env bash
-# Launch The Witness with the memory protection it needs, then report how far it got.
-# usage: bash run_game.sh [seconds]
-cd "$(dirname "$0")"
-ADB="/c/Users/A/AppData/Local/Android/Sdk/platform-tools/adb.exe"
-PKG=com.nvidia.thekla.witness
-SECS=${1:-90}
+# Launch The Witness with OOM protection, then report stage/renders/screencap stats.
+# usage: bash src/run_game.sh [seconds]
+set -euo pipefail
 
-"$ADB" shell am force-stop $PKG >/dev/null 2>&1
-"$ADB" logcat -c
-"$ADB" shell am start -n $PKG/com.nvidia.thekla.witness.TheWitnessNativeActivity >/dev/null 2>&1
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=witness_env.sh
+source "$HERE/witness_env.sh"
+
+ADB_BIN="$(detect_adb)" || { echo "run_game: adb not found (set ADB)" >&2; exit 2; }
+SECS=${1:-90}
+mkdir -p "$OUT_DIR"
+
+"$ADB_BIN" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+"$ADB_BIN" logcat -c
+"$ADB_BIN" shell am start -n "$PKG/$PKG.TheWitnessNativeActivity" >/dev/null 2>&1
 
 P=""
-for i in $(seq 1 60); do
-  P=$("$ADB" shell "pidof $PKG" | tr -d '\r')
+for _ in $(seq 1 60); do
+  P=$("$ADB_BIN" shell "pidof $PKG" | tr -d '\r' || true)
   [ -n "$P" ] && break
   sleep 0.25
 done
-[ -z "$P" ] && { echo "app never started"; exit 1; }
+[ -n "$P" ] || { echo "app never started"; exit 1; }
 
-# LMK otherwise kills it at ~1.3 GB RSS even with free RAM (swap thrashing)
-for i in 1 2 3; do
-  "$ADB" shell "su -c 'echo -1000 > /proc/$P/oom_score_adj'" >/dev/null 2>&1
+# Prevent LMK swap-thrash kills during heavy warmup/streaming
+for _ in 1 2 3; do
+  "$ADB_BIN" shell "su -c 'echo -1000 > /proc/$P/oom_score_adj'" >/dev/null 2>&1 || true
   sleep 0.2
 done
-echo "pid=$P oom_score_adj=$("$ADB" shell "cat /proc/$P/oom_score_adj" | tr -d '\r')"
+echo "pid=$P oom_score_adj=$("$ADB_BIN" shell "cat /proc/$P/oom_score_adj" | tr -d '\r' || echo '?')"
 
 sleep "$SECS"
-alive=$("$ADB" shell "pidof $PKG" | tr -d '\r')
-"$ADB" logcat -d > /tmp/run_game.log 2>/dev/null
+alive=$("$ADB_BIN" shell "pidof $PKG" | tr -d '\r' || true)
+LOG_OUT="$OUT_DIR/run_game.log"
+PNG_OUT="$OUT_DIR/run_game.png"
+"$ADB_BIN" logcat -d > "$LOG_OUT" 2>/dev/null || true
 echo "alive_after_${SECS}s=${alive:-none}"
-echo "draw_batches=$(grep -aoE '#[0-9]{5,}' /tmp/run_game.log | tail -1)"
-echo "textures_created=$(grep -ac glCreateTextures /tmp/run_game.log)"
-"$ADB" exec-out screencap -p > /tmp/run_game.png 2>/dev/null
-ffmpeg -v error -i /tmp/run_game.png -vf "signalstats,metadata=print:file=-" -f null - 2>/dev/null | grep -E "YMAX|YAVG"
+echo "draw_batches=$(grep -aoE '#[0-9]{5,}' "$LOG_OUT" | tail -1 || true)"
+echo "textures_created=$(grep -ac glCreateTextures "$LOG_OUT" || true)"
+"$ADB_BIN" exec-out screencap -p > "$PNG_OUT" 2>/dev/null || true
+if command -v ffmpeg >/dev/null 2>&1 && [ -s "$PNG_OUT" ]; then
+  ffmpeg -v error -i "$PNG_OUT" -vf "signalstats,metadata=print:file=-" -f null - 2>/dev/null | grep -E "YMAX|YAVG" || true
+fi

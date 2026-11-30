@@ -4,6 +4,7 @@
 /build-zlib/
 /build-loader/
 /build-vkh/
+/build-shim/
 /inst-vkh/
 /deps-android-arm64/
 /mesa/
@@ -19,16 +20,37 @@ build-*.txt
 clean-*.txt
 game_log_latest.txt
 
-# artifacts: APKs, native libs, obb — never in git
+# prebuilt native dependencies & downloaded payloads (never commit binaries)
+/prebuilt/
+/deps-mesa*/
+/mesa257/
+/banners*/
+/fcl/
+
+# artifacts: APKs, native libs, obb, signing keys — never in git
 /builds/
 /out/
+/src/out/
+/src/build-shim/
+/tools/keys/
 *.apk
+*.apk.*
 *.idsig
 *.obb
 *.so
+*.so.*
 *.a
+*.aar
+*.jar
+*.keystore
+*.jks
+*.pk8
+*.pem
+*.p12
+*.orig
+*.bak
 
-# scratch dumps pulled from the device (large, regenerable)
+# scratch dumps & captures pulled from device (large, regenerable)
 maps_*.txt
 dynsym.txt
 relocs.txt
@@ -37,8 +59,17 @@ obb_list.txt
 syms.txt
 eng0*.txt
 frida_*.txt
+frida_out*.txt
+frida_console.txt
+/walk_rec/
+.envshim_done
+*.png
+*.mp4
+/tmp/
+/src/tmp/
 
 # editor / OS
 Thumbs.db
 .DS_Store
 __pycache__/
+*.pyc

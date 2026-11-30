@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-cd "$(dirname "$0")"
-ADB="/c/Users/A/AppData/Local/Android/Sdk/platform-tools/adb.exe"
-PKG=com.nvidia.thekla.witness
-OUT=det_results.md
-[ -f "$OUT" ] || echo "# determinism test $(date -u +%FT%TZ)" > "$OUT"
+# Multi-run determinism check for an already-installed APK.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=witness_env.sh
+source "$HERE/witness_env.sh"
+
+ADB_BIN="$(detect_adb)" || { echo "loop3: adb not found (set ADB)" >&2; exit 2; }
+OUT_MD="${DET_OUT:-$OUT_DIR/det_results.md}"
+mkdir -p "$OUT_DIR"
+[ -f "$OUT_MD" ] || echo "# determinism test $(date -u +%FT%TZ)" > "$OUT_MD"
 for i in 1 2 3; do
-  "$ADB" shell am force-stop $PKG >/dev/null 2>&1
-  "$ADB" logcat -c
-  "$ADB" shell am start -n $PKG/com.nvidia.thekla.witness.TheWitnessNativeActivity >/dev/null 2>&1
-  sleep 70
-  alive=$("$ADB" shell "pidof $PKG" | tr -d '\r')
-  "$ADB" logcat -d > "/tmp/det_$i.log" 2>/dev/null
-  draws=$(grep -ac "glDrawArrays" "/tmp/det_$i.log")
-  last=$(grep -aoE "#[0-9]{5,}" "/tmp/det_$i.log" | tail -1)
-  ex=$(grep -ac "EXIT(" "/tmp/det_$i.log")
-  printf '%s\n' "- run$i: alive=${alive:-none} draws=$draws last=$last exit=$ex" >> "$OUT"
+  "$ADB_BIN" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  "$ADB_BIN" logcat -c
+  "$ADB_BIN" shell am start -n "$PKG/$PKG.TheWitnessNativeActivity" >/dev/null 2>&1
+  sleep "${1:-70}"
+  alive=$("$ADB_BIN" shell "pidof $PKG" | tr -d '\r' || true)
+  LOG_F="$OUT_DIR/det_$i.log"
+  "$ADB_BIN" logcat -d > "$LOG_F" 2>/dev/null || true
+  draws=$(grep -ac "glDrawArrays" "$LOG_F" || echo 0)
+  last=$(grep -aoE "#[0-9]{5,}" "$LOG_F" | tail -1 || true)
+  ex=$(grep -ac "EXIT(" "$LOG_F" || echo 0)
+  printf '%s\n' "- run$i: alive=${alive:-none} draws=$draws last=$last exit=$ex" >> "$OUT_MD"
 done

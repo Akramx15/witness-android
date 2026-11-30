@@ -4,28 +4,46 @@
 The engine mmaps both OBBs read-only (r--s) and reads zip entries straight out of
 the mapping, so no file-level hook can see it. Root can read /proc/<pid>/pagemap,
 so we decode the present bits for the mapped range and intersect them with the
-zip central directory. Fault-around maps 16 pages (64 KB) at a time, so treat
-residency as 64 KB granular.
+zip central directory.
 
-usage: python obb_touch.py [pid]
+usage: python obb_touch.py [pid] [obb_index.json]
 """
-import json, os, struct, subprocess, sys, collections
+from __future__ import annotations
+
+import collections
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import witness_env  # noqa: E402
 
 PKG = "com.nvidia.thekla.witness"
 OBB_NAME = "main.60.com.nvidia.thekla.witness.obb"
-INDEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "obbprobe", "obb_index.json")
 
 
-def sh(cmd):
-    return subprocess.run(["adb", "shell", cmd], capture_output=True, text=True).stdout
+def sh(adb_bin: str, cmd: str) -> str:
+    return subprocess.run([adb_bin, "shell", cmd], capture_output=True, text=True).stdout
 
 
-def main():
-    pid = sys.argv[1] if len(sys.argv) > 1 else sh(f"pidof {PKG}").strip()
+def main() -> int:
+    root = witness_env.repo_root()
+    adb_bin = witness_env.find_adb() or "adb"
+    pid = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].endswith(".json") else sh(adb_bin, f"pidof {PKG}").strip()
     if not pid:
-        sys.exit("app not running")
+        raise SystemExit("app not running")
 
-    smaps = sh(f"su -c 'cat /proc/{pid}/smaps'")
+    default_idx = Path(os.environ.get("OBB_INDEX_JSON") or (witness_env.prebuilt_dir(root) / "obbprobe/obb_index.json"))
+    idx_path = Path(sys.argv[2]) if len(sys.argv) > 2 else (
+        Path(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].endswith(".json") else default_idx
+    )
+    if not idx_path.is_file():
+        raise SystemExit(f"obb_index.json not found at {idx_path}; pass path or set OBB_INDEX_JSON")
+
+    smaps = sh(adb_bin, f"su -c 'cat /proc/{pid}/smaps'")
     start = size = None
     cur = None
     for line in smaps.splitlines():
@@ -37,37 +55,35 @@ def main():
         if cur == "size" and line.startswith("Size:"):
             size = int(line.split()[1]) * 1024
             cur = None
-    if start is None:
-        sys.exit("OBB mapping not found in /proc/%s/smaps" % pid)
+    if start is None or size is None:
+        raise SystemExit(f"OBB mapping not found in /proc/{pid}/smaps")
     npages = size // 4096
     vpn = start // 4096
     print(f"mapping {hex(start)} size={size/1e6:.0f} MB pages={npages} vpn={hex(vpn)}")
 
     out = subprocess.run(
-        ["adb", "exec-out", f"su -c 'dd if=/proc/{pid}/pagemap bs=8 skip={vpn} count={npages} 2>/dev/null'"],
-        capture_output=True).stdout
+        [adb_bin, "exec-out", f"su -c 'dd if=/proc/{pid}/pagemap bs=8 skip={vpn} count={npages} 2>/dev/null'"],
+        capture_output=True,
+    ).stdout
     if len(out) < npages * 8:
-        sys.exit(f"short pagemap read: {len(out)} of {npages*8}")
+        raise SystemExit(f"short pagemap read: {len(out)} of {npages*8}")
     present = []
-    for i in range(0, npages):
+    for i in range(npages):
         e = struct.unpack_from("<Q", out, i * 8)[0]
         if e >> 63:
             present.append(i)
     print(f"resident pages={len(present)} ({(len(present)*4096)/1e6:.0f} MB)")
 
-    idx = json.load(open(INDEX))
-    touched = collections.defaultdict(int)
+    idx = json.loads(idx_path.read_text(encoding="utf-8"))
+    touched: dict[str, int] = collections.defaultdict(int)
     touched_bytes = 0
     hits = []
-    for name, (off, csz, usz) in idx.items():
+    for name, (_off, csz, _usz) in idx.items():
         if csz <= 0:
             continue
-        end = off + csz
-        minp, maxp = off // 4096, (end - 1) // 4096
-        n = 0
-        for p in present:
-            if minp <= p <= maxp:
-                n += 1
+        end = _off + csz
+        minp, maxp = _off // 4096, (end - 1) // 4096
+        n = sum(1 for p in present if minp <= p <= maxp)
         if n:
             touched[name.rsplit(".", 1)[-1].lower()] += 1
             touched_bytes += csz
@@ -78,7 +94,8 @@ def main():
     hits.sort(key=lambda h: -h[1])
     for name, csz, n, total in hits[:25]:
         print(f"  {name:55s} {csz/1e6:8.2f} MB  pages {n}/{total}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,95 +1,101 @@
-"""Build the Mesa-in-APK test build.
+#!/usr/bin/env python3
+"""Build an experimental Mesa 26.3 Freedreno-in-APK test build (non-Kopper track).
 
 - renames Mesa's libEGL/libGLESv2 to libEGX/libGLESvX (Android reserves the real names)
-- patches libwitness_android64F.so DT_NEEDED to point at those names
-- ships the gallium driver + drm + zlib + libc++_shared + the nvsi stub
+- patches libwitness_android64F.so DT_NEEDED (.dynstr only) to point at those names
+- ships the gallium driver + drm + zlib + libc++_shared + libhardware + libnvsi
 
-usage: python3 build_mesa_apk.py <src.apk> <out.apk>
+usage: python3 build_mesa_apk.py [SRC.apk] [OUT.apk]
 """
-import sys, os, zipfile
+from __future__ import annotations
 
-SRC, OUT = sys.argv[1], sys.argv[2]
-ROOT = "C:/Users/A/Projects/witness-android"
-LIB = "lib/arm64-v8a/"
-WITNESS = LIB + "libwitness_android64F.so"
+import os
+import sys
+import zipfile
+from pathlib import Path
 
-RENAMES = [  # (source .so, shipped name, old soname, new soname)
-    (ROOT + "/build-mesa/src/egl/libEGL.so", "libEGX.so", b"libEGL.so", b"libEGX.so"),
-    (ROOT + "/build-mesa/src/mesa/glapi/es2api/libGLESv2.so", "libGLESvX.so",
-     b"libGLESv2.so", b"libGLESvX.so"),
-]
-SHIP = [  # plain copies
-    (ROOT + "/build-mesa/src/gallium/targets/dri/libgallium_dri.so", "libgallium_dri.so"),
-    (ROOT + "/build-drm/libdrm.so", "libdrm.so"),
-    (ROOT + "/build-drm/freedreno/libdrm_freedreno.so", "libdrm_freedreno.so"),
-    (ROOT + "/build-zlib/libz.so", "libz.so"),
-    ("C:/Users/A/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/"
-     "windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so", "libc++_shared.so"),
-    ("libhardware.so", "libhardware.so"),  # real /system/lib64 copy: app namespaces can't see it
-    ("libnvsi.so", "libnvsi.so"),  # stub from the cwd
-]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import witness_env  # noqa: E402
 
 
-def patch_soname(blob, old, new):
+def patch_soname(blob: bytes, old: bytes, new: bytes) -> bytes:
     assert len(old) == len(new)
-    pat = old + b"\0"
+    pat = old + b"\x00"
     assert blob.count(pat) >= 1, (old, blob.count(pat))
-    return blob.replace(pat, new + b"\0")
+    return blob.replace(pat, new + b"\x00")
 
 
-extras = {}
-for src, name, old, new in RENAMES:
-    blob = open(src, "rb").read()
-    blob = patch_soname(blob, old, new)
-    extras[LIB + name] = blob
-    print(f"  {name} <- {os.path.basename(src)} ({len(blob)} bytes, soname {new.decode()})")
+def main() -> int:
+    root = witness_env.repo_root()
+    shim_dir = witness_env.build_shim_dir(root)
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else witness_env.find_witness_apk(root)
+    out = Path(sys.argv[2]) if len(sys.argv) > 2 else (witness_env.out_dir(root) / "mesa263-unsigned.apk")
+    if not src or not src.is_file():
+        raise SystemExit("base APK not found; pass SRC.apk or set WITNESS_APK")
 
-for src, name in SHIP:
-    extras[LIB + name] = open(src, "rb").read()
-    print(f"  {name} ({os.path.getsize(src)} bytes)")
+    lib_dir = "lib/arm64-v8a/"
+    witness = lib_dir + "libwitness_android64F.so"
+    libcxx = witness_env.find_ndk_libcxx() or (witness_env.prebuilt_dir(root) / "ndk/libc++_shared.so")
+    hw = (shim_dir / "libhardware.so") if (shim_dir / "libhardware.so").is_file() else (root / "libhardware.so")
+    nvsi = (shim_dir / "libnvsi.so") if (shim_dir / "libnvsi.so").is_file() else (root / "libnvsi.so")
 
-zin = zipfile.ZipFile(SRC)
-orig = zin.read(WITNESS)
-patched = orig
-for old, new in ((b"libEGL.so", b"libEGX.so"), (b"libGLESv3.so", b"libGLESvX.so")):
-    pat = old + b"\0"
-    assert patched.count(pat) >= 1, (old, patched.count(pat))
-    patched = patched.replace(pat, new + b"\0")
-assert len(patched) == len(orig)
+    renames = [
+        (root / "build-mesa/src/egl/libEGL.so", "libEGX.so", b"libEGL.so", b"libEGX.so"),
+        (root / "build-mesa/src/mesa/glapi/es2api/libGLESv2.so", "libGLESvX.so", b"libGLESv2.so", b"libGLESvX.so"),
+    ]
+    ship = [
+        (root / "build-mesa/src/gallium/targets/dri/libgallium_dri.so", "libgallium_dri.so"),
+        (root / "build-drm/libdrm.so", "libdrm.so"),
+        (root / "build-drm/freedreno/libdrm_freedreno.so", "libdrm_freedreno.so"),
+        (root / "build-zlib/libz.so", "libz.so"),
+        (Path(os.environ.get("LIBCXX_PATH") or libcxx), "libc++_shared.so"),
+        (hw, "libhardware.so"),
+        (nvsi, "libnvsi.so"),
+    ]
 
-swaps = {WITNESS: patched}
+    extras: dict[str, bytes] = {}
+    for spath, name, old, new in renames:
+        blob = patch_soname(spath.read_bytes(), old, new)
+        extras[lib_dir + name] = blob
+        print(f"  {name} <- {spath.name} ({len(blob):,} bytes, soname {new.decode()})")
+    for spath, name in ship:
+        extras[lib_dir + name] = spath.read_bytes()
+        print(f"  {name} ({spath.stat().st_size:,} bytes)")
 
-with zipfile.ZipFile(OUT, "w") as zout:
-    written = set()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(out, "w") as zout:
+        orig = zin.read(witness)
+        patched = orig
+        for old, new in ((b"libEGL.so", b"libEGX.so"), (b"libGLESv3.so", b"libGLESvX.so")):
+            pat = old + b"\x00"
+            assert patched.count(pat) >= 1, (old, patched.count(pat))
+            patched = patched.replace(pat, new + b"\x00", 1)
+        assert len(patched) == len(orig)
 
-    def emit(name, blob, like):
-        if name in written:
-            return
-        written.add(name)
-        zi = zipfile.ZipInfo(name, like.date_time)
-        zi.compress_type = zipfile.ZIP_DEFLATED if (name in extras) else like.compress_type
-        zi.external_attr = like.external_attr
-        zout.writestr(zi, blob)
+        written: set[str] = set()
+        for info in zin.infolist():
+            fn = info.filename
+            if fn.startswith("META-INF/") or fn in written or fn in extras:
+                continue
+            written.add(fn)
+            zi = zipfile.ZipInfo(fn, info.date_time)
+            zi.external_attr = info.external_attr
+            if fn == witness:
+                zi.compress_type = zipfile.ZIP_STORED
+                zout.writestr(zi, patched)
+                for name, blob in extras.items():
+                    written.add(name)
+                    ezi = zipfile.ZipInfo(name, info.date_time)
+                    ezi.compress_type = zipfile.ZIP_STORED
+                    ezi.external_attr = info.external_attr
+                    zout.writestr(ezi, blob)
+            else:
+                zi.compress_type = zipfile.ZIP_STORED if fn.endswith(".so") else info.compress_type
+                zout.writestr(zi, zin.read(fn))
 
-    for info in zin.infolist():
-        if info.filename in written:     # already emitted with our copy
-            continue
-        if info.filename in extras:
-            extras.pop(info.filename)
-            continue
-        if info.filename == WITNESS:
-            emit(WITNESS, patched, info)
-            for name, blob in list(extras.items()):
-                emit(name, blob, info)
-                extras.pop(name)
-            continue
-        emit(info.filename, zin.read(info.filename), info)
+    print(f"wrote {out} ({out.stat().st_size:,} bytes)")
+    return 0
 
-    for name, blob in list(extras.items()):  # anything left
-        zi = zipfile.ZipInfo(name, (2017, 5, 7, 0, 0, 0))
-        zi.compress_type = zipfile.ZIP_DEFLATED
-        zout.writestr(zi, blob)
-        extras.pop(name)
 
-print(f"wrote {OUT} ({os.path.getsize(OUT)} bytes)")
-zin.close()
+if __name__ == "__main__":
+    raise SystemExit(main())

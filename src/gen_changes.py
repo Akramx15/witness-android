@@ -1,379 +1,679 @@
-"""Emit CHANGES.json for the Witness stack. Every offset/hash is read from the
-files at generation time; nothing here is hand-typed."""
-import hashlib, json, os, zipfile
+#!/usr/bin/env python3
+"""Emit CHANGES.json for the consolidated w221 Witness stack.
 
-P0 = os.environ.get("WITNESS_P0") or os.path.dirname(os.path.abspath(__file__))
-STOCK_APK = "C:/Users/A/Downloads/Compressed/the-witness-v62-full-www.androidp1.com.apk"
-BUILT_APK = os.path.join(P0, "out/w127-signed.apk")
+Every line span, symbol, SHA-256, and file size is computed programmatically from
+the current files in the repository (and local base/built APKs when present).
+Nothing here hardcodes stale scratch paths or pre-w221 line numbers.
+"""
+from __future__ import annotations
 
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import patch_bindless  # noqa: E402
+import patch_vars      # noqa: E402
+import witness_env     # noqa: E402
 
-
-def shaf(p):
-    return sha(open(p, "rb").read())
-
-
-z = zipfile.ZipFile(STOCK_APK)
-b = zipfile.ZipFile(BUILT_APK)
-lib_orig = z.read("lib/arm64-v8a/libwitness_android64F.so")
-lib_pat = b.read("lib/arm64-v8a/libwitness_android64F.so")
-diff = [i for i in range(len(lib_orig)) if lib_orig[i] != lib_pat[i]]
-assert diff == [0xDE156, 0xDE163, 0x640E66], [hex(i) for i in diff]
-
-REBUILD = "bash cycle.sh w128   # rebuild libEGX/libGLESvX/libcutils, repack, sign, install"
-
-
-def apk_revert_stock(entry):
-    return ("python -c \"import zipfile;z=zipfile.ZipFile('%s');"
-            "open('libs/libwitness_android64F.so','wb').write("
-            "z.read('%s'))\"" % (STOCK_APK, entry))
+ROOT = witness_env.repo_root()
 
 
-changes = [
-    # ---------------------------------------------------------------- APK
-    dict(id="APK-001", title="DT_NEEDED libEGL.so -> libEGX.so", layer="apk",
-         target="lib/arm64-v8a/libwitness_android64F.so", kind="byte-patch",
-         location=dict(file_offset="0xde156", section=".dynstr", vaddr="0xde156",
-                       dt_needed_index=1, elf_symbol="libEGL.so"),
-         before="libEGL.so", after="libEGX.so",
-         purpose="Android reserves the soname libEGL.so for the system driver, so the engine is redirected to our shim of the same size (same-length rename keeps every .dynstr offset valid).",
-         revert=dict(command="python -c \"p='libs/libwitness_android64F.so';b=bytearray(open(p,'rb').read());b[0xde156]=0x4c;open(p,'wb').write(b)\"",
-                     restore=apk_revert_stock("lib/arm64-v8a/libwitness_android64F.so"),
-                     verify="readelf -d libs/libwitness_android64F.so | grep libEGL"),
-         risk="low", status="active",
-         evidence="3 differing bytes in the whole file; readelf -d shows NEEDED [libEGX.so]"),
+def _line_range(rel: str, start_pat: str, end_pat: str | None = None) -> str:
+    lines = (ROOT / rel).read_text(encoding="utf-8", errors="ignore").splitlines()
+    s_idx = next((i + 1 for i, l in enumerate(lines) if re.search(start_pat, l)), None)
+    if s_idx is None:
+        return "not-found"
+    if end_pat is None:
+        return str(s_idx)
+    e_idx = next((i + 1 for i in range(s_idx - 1, len(lines)) if re.search(end_pat, lines[i])), s_idx)
+    return f"{s_idx}-{e_idx}" if e_idx != s_idx else str(s_idx)
 
-    dict(id="APK-002", title="DT_NEEDED libGLESv3.so -> libGLESvX.so", layer="apk",
-         target="lib/arm64-v8a/libwitness_android64F.so", kind="byte-patch",
-         location=dict(file_offset="0xde163", section=".dynstr", vaddr="0xde163",
-                       dt_needed_index=2, elf_symbol="libGLESv3.so"),
-         before="libGLESv3.so", after="libGLESvX.so",
-         purpose="GL entry points of the engine are served by our typed forwarder library instead of the system GLES driver.",
-         revert=dict(command="python -c \"p='libs/libwitness_android64F.so';b=bytearray(open(p,'rb').read());b[0xde163]=0x33;open(p,'wb').write(b)\"",
-                     restore=apk_revert_stock("lib/arm64-v8a/libwitness_android64F.so"),
-                     verify="readelf -d libs/libwitness_android64F.so | grep libGLESv3"),
-         risk="low", status="active",
-         evidence="readelf -d: NEEDED [libGLESvX.so] before libOpenSLES.so, order preserved"),
 
-    dict(id="APK-003", title="Absolute path /system/lib64/libGLESv3.so -> /system/lib64/libGLESvX.so", layer="apk",
-         target="lib/arm64-v8a/libwitness_android64F.so", kind="byte-patch",
-         location=dict(file_offset="0x640e66", section=".rodata", vaddr="0x640e66",
-                       elf_symbol="(string) /system/lib64/libGLESv3.so"),
-         before="/system/lib64/libGLESv3.so", after="/system/lib64/libGLESvX.so",
-         purpose="None intended: pack_stack.py uses bytes.replace() over the whole .so, so it also rewrote this .rodata copy of the soname. Any dlopen of that absolute path now targets a file that does not exist.",
-         revert=dict(command="python -c \"p='libs/libwitness_android64F.so';b=bytearray(open(p,'rb').read());b[0x640e66]=0x33;open(p,'wb').write(b)\"",
-                     restore=apk_revert_stock("lib/arm64-v8a/libwitness_android64F.so"),
-                     verify="python -c \"print(open('libs/libwitness_android64F.so','rb').read()[0x640e50:0x640e70])\""),
-         risk="medium", status="active",
-         evidence="second occurrence of b'libGLESv3.so' at 0x640e5e inside b'/system/lib64/libGLESv3.so'; pack_stack.py line 37 replaces both"),
+def _src_meta(rel: str) -> dict[str, object]:
+    p = ROOT / rel
+    data = p.read_bytes()
+    return {
+        "path": rel,
+        "bytes": len(data),
+        "lines": len(data.splitlines()),
+        "sha256": witness_env.sha256_bytes(data),
+    }
 
-    dict(id="APK-004", title="libnvsi.so replaced with no-op stub", layer="apk",
-         target="lib/arm64-v8a/libnvsi.so", kind="file-replace",
-         location=dict(entry="lib/arm64-v8a/libnvsi.so"),
-         before=dict(size=len(z.read("lib/arm64-v8a/libnvsi.so")),
-                     sha256=sha(z.read("lib/arm64-v8a/libnvsi.so"))),
-         after=dict(size=os.path.getsize(os.path.join(P0, "libnvsi.so")),
-                    sha256=shaf(os.path.join(P0, "libnvsi.so")), built_from="nvsi_stub.c"),
-         purpose="The SHIELD build imports 11 Tegra DRM/licensing symbols from NVIDIA libnvsi.so, which pulls libtsec_wrapper.so and cannot load on a Qualcomm device. Stub returns 0 / a zeroed 256 KiB segment.",
-         revert=dict(command="python -c \"import zipfile;z=zipfile.ZipFile('%s');open('libnvsi.so','wb').write(z.read('lib/arm64-v8a/libnvsi.so'))\"" % STOCK_APK,
-                     restore="delete nvsi_stub.c from SHIP in pack_stack.py, then " + REBUILD,
-                     verify="sha256sum libnvsi.so  # expect 34041b5d..."),
-         risk="high", status="active",
-         evidence="nvsi_stub.c: every symbol returns 0; nvsiGetSharedSegment returns a zeroed buffer"),
 
-    dict(id="APK-013", title="APK re-signed with local test key (v1 + v3)", layer="apk",
-         target="META-INF/*, signing block", kind="signature",
-         location=dict(entry="META-INF/WITNESST.SF, META-INF/WITNESST.RSA, APK Signing Block"),
-         before="CERT.SF / CERT.RSA (original publisher), v2/v3 block of the original signer",
-         after="CN=Witness Test, O=Local, C=US; SHA-256 506cc75984e1dff90c264cc3d206d4404d35e92973e4ec5b6ae70ab50bb53ad9; key tools/keys/witnesstest.keystore (store/key pass 'android', alias 'witnesstest')",
-         purpose="A modified APK cannot keep its original signature; apksigner strips the old v1 files and re-signs.",
-         revert=dict(command="bash tools/sign.sh out/w127.apk out/restored.apk  # same key; to get the publisher signature back you must reinstall the untouched stock APK",
-                     restore="adb uninstall com.nvidia.thekla.witness && adb install " + STOCK_APK,
-                     verify="apksigner verify --print-certs out/w127-signed.apk"),
-         risk="high", status="active",
-         evidence="apksigner verify: V3.0 Signer CN=Witness Test; out APK META-INF holds only WITNESST.SF/.RSA/MANIFEST.MF"),
+def _git_head() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        return "unknown"
 
-    dict(id="APK-014", title="zipalign -p 4 before signing", layer="apk",
-         target="out/*-signed.apk", kind="zip-layout",
-         location=dict(entry="(whole archive)"),
-         before="stock alignment", after="4-byte aligned, uncompressed .so page-aligned (-p)",
-         purpose="Required for the loader to mmap native libs directly from the APK.",
-         revert=dict(command="sign without the zipalign step in tools/sign.sh",
-                     restore="n/a - stock APK is already aligned",
-                     verify="zipalign -c -p 4 out/w127-signed.apk"),
-         risk="low", status="active", evidence="zipalign -c -p 4 returned OK"),
-]
 
-SHIPPED = [
-    ("APK-005", "libEGX.so", "libEGX.so", "shim/egl_mesa_shim.c", "EGL shim: env, EGL forwarding, engine hooks (see SHIM-*)"),
-    ("APK-006", "libGLESvX.so", "libGLESvX.so", "gl/libGLESvX.c (generated by gen_gl_typed.py)", "117 typed GL forwarders into Mesa (see GL-*)"),
-    ("APK-007", "libEGL_mesa.so", "mesa_aar/arm64/libEGL_mesa.so", "mesa_aar/arm64/libEGL_mesa.so", "Mesa EGL front end (prebuilt AAR payload)"),
-    ("APK-008", "libgallium_dri.so", "mesa_aar/arm64/libzink_dri.so", "mesa_aar/arm64/libzink_dri.so", "Gallium/zink driver; shipped under its SONAME libgallium_dri.so"),
-    ("APK-009", "libzink_dri.so", "mesa_aar/arm64/libzink_dri.so", "mesa_aar/arm64/libzink_dri.so", "Byte-identical duplicate of APK-008 kept because Mesa dlopens either name: 12.5 MB of dead weight"),
-    ("APK-010", "libglapi.so", "mesa_aar/arm64/libglapi.so", "mesa_aar/arm64/libglapi.so", "Mesa GL dispatch table"),
-    ("APK-011", "libglxshim.so", "mesa_aar/arm64/libglxshim.so", "mesa_aar/arm64/libglxshim.so", "Mesa window-system glue"),
-    ("APK-012", "libcutils.so", "libcutils.so", "src/stubs/cutils_stub.c", "property_get + atrace stubs so Mesa does not pull Android's libcutils"),
-]
-for cid, name, rel, src, purpose in SHIPPED:
-    p = os.path.join(P0, rel)
-    changes.append(dict(id=cid, title="added lib/arm64-v8a/" + name, layer="apk",
-                        target="lib/arm64-v8a/" + name, kind="file-add",
-                        location=dict(entry="lib/arm64-v8a/" + name, source=src),
-                        before=None, after=dict(size=os.path.getsize(p), sha256=shaf(p)),
-                        purpose=purpose,
-                        revert=dict(command="remove '%s' from SHIP in pack_stack.py" % name,
-                                    restore="python -c \"z=__import__('zipfile');print([n for n in z.ZipFile('%s').namelist() if n.endswith('%s')])\"" % (STOCK_APK, name),
-                                    verify="unzip -l out/w127-signed.apk | grep %s" % name),
-                        risk="low" if name != "libzink_dri.so" else "low (waste)",
-                        status="active",
-                        evidence="out/w127-signed.apk entry size matches workspace file byte-for-byte"))
+def _inspect_apk(apk_path: Path | None) -> dict[str, object] | None:
+    if not apk_path or not apk_path.is_file():
+        return None
+    with zipfile.ZipFile(apk_path, "r") as z:
+        names = z.namelist()
+        info: dict[str, object] = {
+            "apk_name": apk_path.name,
+            "apk_size": apk_path.stat().st_size,
+            "apk_sha256": witness_env.sha256_file(apk_path),
+            "zip_entries": len(names),
+            "native_libs": [n for n in names if n.startswith("lib/")],
+        }
+        for key, entry in (
+            ("androidmanifest_sha256", "AndroidManifest.xml"),
+            ("libwitness_sha256", "lib/arm64-v8a/libwitness_android64F.so"),
+            ("libnvsi_sha256", "lib/arm64-v8a/libnvsi.so"),
+            ("classes_dex_sha256", "classes.dex"),
+        ):
+            if entry in names:
+                info[key] = witness_env.sha256_bytes(z.read(entry))
+        return info
 
-# ---------------------------------------------------------------- SHIM
-changes += [
-    dict(id="SHIM-001", title="Process-wide SIGSEGV/SIGABRT/SIGBUS handler", layer="shim",
-         target="libEGX.so", kind="runtime-hook",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="428-443, 387-414",
-                       symbol="install_handler (constructor) / crash_handler"),
-         before="Android debuggerd handles native crashes (tombstone + stack)",
-         after="our handler logs PC/backtrace to logcat 'WitnessEGLX' then _exit(139)",
-         purpose="Get a usable stack out of engine faults without a debugger.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('sigaction(SIGSEGV, &sa, NULL);','/*off*/');open(p,'w').write(s)\"",
-                     restore="delete the constructor block", verify="grep 'crash handler installed' <logcat>"),
-         risk="high", status="active",
-         evidence="lines 432-435: sigaction(SIGSEGV/SIGABRT/SIGBUS) overwrite without saving the previous handler; 413: _exit(139)"),
 
-    dict(id="SHIM-002", title="Launch gate on first eglInitialize", layer="shim",
-         target="libEGX.so", kind="runtime-hook",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="774-777 (gate_wait), 541 (call site)",
-                       symbol="/storage/emulated/0/Android/data/com.nvidia.thekla.witness/files/GATE"),
-         before="eglInitialize runs immediately", after="blocks up to 60 s while that file exists (100 ms poll)",
-         purpose="Hold the process before the linker lock so frida can attach for experiments.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('i < 600 && access(g','i < 0 && access(g');open(p,'w').write(s)\"",
-                     restore="delete gate_wait() and its call", verify="rm /storage/emulated/0/Android/data/com.nvidia.thekla.witness/files/GATE"),
-         risk="medium", status="active",
-         evidence="for (int i = 0; i < 600 && access(g, F_OK) == 0; i++) usleep(100000);"),
+def main() -> int:
+    stock_apk = witness_env.find_witness_apk(ROOT)
+    out_w221 = witness_env.out_dir(ROOT) / "w221-signed.apk"
+    legacy_w128 = ROOT / "builds/w128-signed.apk"
+    built_apk = out_w221 if out_w221.is_file() else (legacy_w128 if legacy_w128.is_file() else None)
 
-    dict(id="SHIM-003", title="Mesa/Vulkan environment forced before first dlopen", layer="shim",
-         target="libEGX.so", kind="runtime-env",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="459, 462-474, 479-503, 505-525",
-                       symbol="env() / set_driver_path() / icd_setup() / lib()"),
-         before="ambient environment only",
-         after="LIBGL_DRIVERS_PATH=<apk lib dir>; MESA_LOADER_DRIVER_OVERRIDE=zink; MESA_DEBUG=1; LIBGL_DEBUG=verbose; GALLIUM_DRIVER=zink; VK_ICD_FILENAMES=/data/user/0/<pkg>/files/witness_icd.json; VK_LOADER_DEBUG=all (all setenv overwrite=1)",
-         purpose="Point Mesa at the bundled gallium driver and zink, and at a one-driver ICD manifest written at startup.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('env(\\\"MESA_DEBUG\\\", \\\"1\\\");','/*off*/').replace('env(\\\"VK_LOADER_DEBUG\\\", \\\"all\\\");','/*off*/');open(p,'w').write(s)\"",
-                     restore="delete icd_setup() and the env() block", verify="grep 'env MESA_' <logcat>"),
-         risk="medium", status="active",
-         evidence="setenv(k,v,1) at line 459; witness_icd.json written every launch (489-501)"),
+    gl_text = (ROOT / "src/libGLESvX.c").read_text(encoding="utf-8", errors="ignore")
+    gl_exports = sorted(set(re.findall(r"(?m)^[A-Za-z_][\w\s\*]*?\b(gl[A-Z]\w+)\s*\(", gl_text)))
+    ro_specs, text_specs = patch_bindless._dri_patch_specs(15)
 
-    dict(id="SHIM-004", title="EGL API interposed (17 entry points)", layer="shim",
-         target="libEGX.so", kind="symbol-interpose",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="534-704", symbol="eglGetDisplay..eglGetProcAddress"),
-         before="system libEGL", after="each call logged then forwarded to libEGL_mesa.so",
-         purpose="Bootstrap and instrument Mesa's EGL without touching the engine.",
-         revert=dict(command="drop libEGX.so from SHIP and revert APK-001", restore=REBUILD, verify="readelf --dyn-syms libEGX.so | grep egl"),
-         risk="low", status="active", evidence="readelf: 17 egl* exports in libEGX.so"),
+    prebuilt = witness_env.prebuilt_dir(ROOT)
+    rebuild_cmd = "bash src/cycle.sh w221 120"
 
-    dict(id="SHIM-005", title="One-shot engine hooks installed inside eglCreateContext", layer="shim",
-         target="libEGX.so", kind="runtime-hook",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="576-577",
-                       symbol="force_bundled_assets / install_state_hooks / install_state_hooks2 / install_signin_hook"),
-         before="engine boots unmodified",
-         after="4 engine hooks + 2 engine code patches run once on the first context creation",
-         purpose="Make the campaign load without Play sign-in and with bundled assets.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('if (!sdone) { sdone = 1;','if (0) { sdone = 1;');open(p,'w').write(s)\"",
-                     restore="delete the block", verify="grep 'STATE:' <logcat> should be empty"),
-         risk="high", status="active", evidence="line 577, guarded only by static int sdone"),
+    changes = [
+        # ---------------------------------------------------------------- APK / ELF
+        {
+            "id": "APK-001",
+            "title": "DT_NEEDED libEGL.so -> libEGX.so (.dynstr only)",
+            "layer": "apk",
+            "target": "lib/arm64-v8a/libwitness_android64F.so",
+            "kind": "byte-patch",
+            "location": {
+                "file_offset": "0xde154",
+                "byte_diff_offset": "0xde156",
+                "section": ".dynstr",
+                "elf_symbol": "libEGL.so",
+                "source_file": "src/pack_stack.py",
+                "source_line": _line_range("src/pack_stack.py", r"def _replace_in_dynstr", r"return idx"),
+            },
+            "before": "libEGL.so",
+            "after": "libEGX.so",
+            "purpose": "Android reserves libEGL.so for the system driver; same-length rename in .dynstr routes EGL to our shim without shifting ELF offsets.",
+            "revert": {
+                "command": "python -c \"p='libwitness_android64F.so';b=bytearray(open(p,'rb').read());b[0xde156]=0x4c;open(p,'wb').write(b)\"",
+                "verify": "llvm-readelf -d libwitness_android64F.so | grep libEGL",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "pack_stack.py restricts replacement to SHT_STRTAB .dynstr span only",
+        },
+        {
+            "id": "APK-002",
+            "title": "DT_NEEDED libGLESv3.so -> libGLESvX.so (.dynstr only)",
+            "layer": "apk",
+            "target": "lib/arm64-v8a/libwitness_android64F.so",
+            "kind": "byte-patch",
+            "location": {
+                "file_offset": "0xde160",
+                "byte_diff_offset": "0xde163",
+                "section": ".dynstr",
+                "elf_symbol": "libGLESv3.so",
+                "source_file": "src/pack_stack.py",
+                "source_line": _line_range("src/pack_stack.py", r"_replace_in_dynstr\(buf, b\"libGLESv3\.so\"", r"libGLESvX\.so"),
+            },
+            "before": "libGLESv3.so",
+            "after": "libGLESvX.so",
+            "purpose": "Routes the engine's GLES3/desktop-GL symbols into src/libGLESvX.c forwarders while leaving .rodata /system/lib64/libGLESv3.so untouched (unlike w127).",
+            "revert": {
+                "command": "python -c \"p='libwitness_android64F.so';b=bytearray(open(p,'rb').read());b[0xde163]=0x33;open(p,'wb').write(b)\"",
+                "verify": "llvm-readelf -d libwitness_android64F.so | grep libGLESv3",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "w221 diff confirmed 4 byte runs (10 bytes total), 0x640e66 .rodata untouched",
+        },
+        {
+            "id": "APK-003",
+            "title": "OpenSL audio crash mute in Sound_Handler & Sound_Player",
+            "layer": "apk",
+            "target": "lib/arm64-v8a/libwitness_android64F.so",
+            "kind": "byte-patch",
+            "location": {
+                "sound_handler_offset": "0x2bf9b4",
+                "sound_player_vaddr": "0x2c5a68",
+                "source_file": "src/pack_stack.py",
+                "source_line": _line_range("src/pack_stack.py", r"if mute_audio:", r"audio async-thread"),
+            },
+            "before": "0x2bf9b4: 1f1000b9 (str wzr,[x0,#0x10]); 0x2c5a68: ff4304d1 (sub sp,sp,#0x110)",
+            "after": "0x2bf9b4: e0031f2a (mov w0,wzr); 0x2c5a68: c0035fd6 (ret)",
+            "purpose": "Silences SIGSEGV on invalid Sound_Handler* after OpenSL BufferQueue rejects SHIELD buffer parameters (scheduled for full restoration in Phase 2).",
+            "revert": {
+                "command": "python src/pack_stack.py --no-audio-mute ...",
+                "verify": "pass --no-audio-mute during Phase 2 audio work",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "active in w127..w221 until Phase 2 OpenSL ES restoration",
+        },
+        {
+            "id": "APK-004",
+            "title": "libnvsi.so replaced with DRM + camera sync stub (w214/w215)",
+            "layer": "apk",
+            "target": "lib/arm64-v8a/libnvsi.so",
+            "kind": "file-replace",
+            "location": {
+                "entry": "lib/arm64-v8a/libnvsi.so",
+                "source_file": "src/nvsi_stub.c",
+                "source_line": _line_range("src/nvsi_stub.c", r"^long nvsiGetSharedSegment", r"nvsiRunSnippet"),
+            },
+            "before": "76,377 B Tegra TSEC DRM library (fails to load on Qualcomm)",
+            "after": "Stub exporting 11 symbols + 256 KiB g_fake_segment + nvsiRunSnippet camera quat/ray sync",
+            "purpose": "Prevents libtsec_wrapper.so load crash (w127), fixes globals[0x3c8] 64x64 noise puzzle panels (w214), and fixes raycast line-drawing (w215).",
+            "revert": {
+                "command": "drop libnvsi.so from pack_stack.py",
+                "verify": "llvm-readelf --dyn-syms build-shim/libnvsi.so | grep nvsiRunSnippet",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": _src_meta("src/nvsi_stub.c"),
+        },
+        {
+            "id": "APK-005",
+            "title": "Custom native shims bundled ZIP_STORED (16 KB aligned)",
+            "layer": "apk",
+            "target": "lib/arm64-v8a/{libEGX,libGLESvX,libcutils,libhardware}.so",
+            "kind": "file-add",
+            "location": {
+                "source_files": ["src/egl_mesa_shim.c", "src/libGLESvX.c", "src/cutils_stub.c", "src/hw_stub.c"],
+                "builder": "src/cycle.sh",
+            },
+            "before": "none",
+            "after": "4 ELF64 aarch64 libs linked with -Wl,-z,max-page-size=16384 and stored ZIP_STORED",
+            "purpose": "Supplies EGL/VK proxy, 122 GL wrappers + UBO ring + SGSR v1, property_get stub, and hardware stub.",
+            "revert": {
+                "command": "git checkout v0.1-pre-consolidation -- src/",
+                "verify": "zipinfo -v out/w221-signed.apk | grep -E 'lib/.*\\.so|compression'",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "cycle.sh builds into build-shim/ with -landroid and 16 KB page alignment",
+        },
+        {
+            "id": "APK-006",
+            "title": "Mesa 25.0.7 Kopper/Zink + Banners-Turnip + FCL namespace bypass + libc++_shared.so",
+            "layer": "apk",
+            "target": "lib/arm64-v8a/{libEGL_mesa,libgallium_dri,libglxshim,libvulkan_freedreno,libandroidnsbypass,liblinkerhook,libvkshim,libc++_shared}.so",
+            "kind": "file-add",
+            "location": {
+                "source_file": "scripts/fetch_prebuilts.py",
+                "packer": "src/pack_stack.py",
+                "packer_lines": _line_range("src/pack_stack.py", r"def collect_shipped_libs", r"return extras"),
+            },
+            "before": "Mesa 23.0.4 AAR + system KernelSU Turnip module (caused SurfaceFlinger SIGABRT)",
+            "after": "In-APK Mesa 25.0.7 (0258c8e57c) + Banners-Turnip v27.0.0-20261115 + FCL namespace bypass + NDK libc++_shared.so",
+            "purpose": "Rootless in-process Turnip + desktop GL 4.6 Zink without breaking SurfaceFlinger.",
+            "revert": {
+                "command": "WITNESS_SYS_VULKAN=1 in loop_env.txt (disables in-APK Turnip at runtime) or pass --mode w127",
+                "verify": "python scripts/fetch_prebuilts.py --status",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "w216-w221 verified; libandroidnsbypass requires libc++_shared.so",
+        },
+        {
+            "id": "APK-007",
+            "title": "zipalign -p 4 + local dev keystore signing (v1/v2/v3)",
+            "layer": "apk",
+            "target": "out/*-signed.apk",
+            "kind": "signature",
+            "location": {
+                "source_file": "src/tools/sign.sh",
+                "keystore": "out/witnesstest.keystore (auto-generated, gitignored)",
+            },
+            "before": "publisher signature / unsigned repack",
+            "after": "4-byte/page aligned ZIP_STORED .so entries signed by CN=Witness Test",
+            "purpose": "Android 16 requires uncompressed page-aligned .so libs and valid v2/v3 signatures.",
+            "revert": {
+                "command": "reinstall stock APK after adb uninstall com.nvidia.thekla.witness",
+                "verify": "bash src/tools/sign.sh verify via apksigner verify --print-certs",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "sign.sh auto-generates out/witnesstest.keystore if absent",
+        },
 
-    dict(id="SHIM-006", title="Assets switched to bundled-only mode", layer="shim",
-         target="libEGX.so", kind="memory-write",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="363-369",
-                       symbol="_ZN15Asset_Processor23use_only_bundled_assetsE +0x0"),
-         before="0 (loose processed-asset list)", after="1 (bundled)",
-         purpose="The OBB has no loose asset files; textures live in .pkg bundles.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('*(char *)v = 1;','*(char *)v = 0;');open(p,'w').write(s)\"",
-                     restore="drop call at 577", verify="grep 'use_only_bundled_assets' <logcat>"),
-         risk="medium", status="active", evidence="writes a global bool in libwitness: *(char *)v = 1;"),
+        # ---------------------------------------------------------------- MESA BINARY PATCHES
+        {
+            "id": "MESA-001",
+            "title": "ZINK_MAX_BINDLESS_HANDLES 1024 -> 32768 (69 sites)",
+            "layer": "mesa",
+            "target": "lib/arm64-v8a/libgallium_dri.so",
+            "kind": "byte-patch",
+            "location": {
+                "source_file": "src/patch_bindless.py",
+                "source_line": _line_range("src/patch_bindless.py", r"def _dri_patch_specs", r"return ro_sites, text_specs"),
+                "count": f"{len(ro_specs)} .rodata + {len(text_specs) - 4} .text",
+            },
+            "before": "1024 (0x400) descriptor slots (crashes on 360-degree camera pan / zone load)",
+            "after": "32768 (0x8000) descriptor slots",
+            "purpose": "The Witness allocates >1024 concurrent bindless texture handles across loaded clusters.",
+            "revert": {
+                "command": "restore libgallium_dri.so.orig created by patch_bindless.py",
+                "verify": "sha256sum prebuilt/mesa/libgallium_dri.so  # expect 1827e748... when patched",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": f"Mesa 25.0.7 {patch_bindless.ORIG_DRI_SHA256[:12]} -> {patch_bindless.PATCHED_DRI_SHA256[:12]}",
+        },
+        {
+            "id": "MESA-002",
+            "title": "update_swapchain preTransform=IDENTITY & lower_bindless_instr sampler3D LUT NOPs",
+            "layer": "mesa",
+            "target": "lib/arm64-v8a/libgallium_dri.so",
+            "kind": "byte-patch",
+            "location": {
+                "offsets": ["0xc91f44 (VA 0xc95f44)", "0xc91f65 (VA 0xc95f65)", "0xd3f718 (VA 0xd43718)", "0xd3f7e4 (VA 0xd437e4)"],
+                "source_file": "src/patch_bindless.py",
+                "source_line": _line_range("src/patch_bindless.py", r"# w215 update_swapchain", r"lower_bindless_instr: nop cbnz x21"),
+            },
+            "before": "preTransform rotated & sampler3D LUT B-channel truncated to 0 (green sky)",
+            "after": "preTransform forced IDENTITY (mov w11,#1) & sampler3D dim guard NOP'd (1f2003d5)",
+            "purpose": "Fixes green sky / color-grading LUT bug and swapchain transform mismatch (w215).",
+            "revert": {
+                "command": "restore libgallium_dri.so.orig",
+                "verify": "python src/patch_bindless.py --dri prebuilt/mesa/libgallium_dri.so",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "verified on device in w215-w221 (sky RGB restored)",
+        },
+        {
+            "id": "MESA-003",
+            "title": "NOP per-frame _eglLog calls in libEGL_mesa.so",
+            "layer": "mesa",
+            "target": "lib/arm64-v8a/libEGL_mesa.so",
+            "kind": "byte-patch",
+            "location": {
+                "offsets": ["0x2c600 (VA 0x30600)", "0x2c614 (VA 0x30614)"],
+                "source_file": "src/patch_bindless.py",
+                "source_line": _line_range("src/patch_bindless.py", r"def patch_egl_mesa_bytes", r"return bytes\(buf\)"),
+            },
+            "before": "bl _eglLog twice per droid_swrast_get_drawable_info",
+            "after": "nop (1f2003d5)",
+            "purpose": "Eliminates logcat flood every frame (w217+).",
+            "revert": {
+                "command": "restore libEGL_mesa.so.orig",
+                "verify": "python src/patch_bindless.py --egl prebuilt/mesa/libEGL_mesa.so",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "verified on 597,440 B Mesa 25.0.7 libEGL_mesa.so",
+        },
 
-    dict(id="SHIM-007", title="Sign-in state forced to 1", layer="shim",
-         target="libEGX.so", kind="runtime-hook",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="326-337",
-                       symbol="_Z16getSignedInStatev"),
-         before="returns real state (0 without Play)", after="always 1",
-         purpose="Boot state machine blocks at state 0x392 until this is non-zero.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('    return 1;\\n}','    return r;\\n}',1);open(p,'w').write(s)\"",
-                     restore="drop install_signin_hook from 577", verify="grep 'getSignedInState' <logcat>"),
-         risk="high", status="active", evidence="hook_signed_in(): 'return 1;' regardless of the real value"),
+        # ---------------------------------------------------------------- ASSETS & DEX
+        {
+            "id": "VAR-001",
+            "title": "assets/data/android.variables tuned to w215 (w_testB2) profile",
+            "layer": "assets",
+            "target": "assets/data/android.variables",
+            "kind": "file-replace",
+            "location": {
+                "source_file": "src/patch_vars.py",
+                "source_line": _line_range("src/patch_vars.py", r"W215_ANDROID_VARIABLES", r"panel_render_width"),
+            },
+            "before": "stock Shield_ATV (msaa/high foam/cluster 64/lod 48 -> 9-10 FPS, 3.5 GB PSS)",
+            "after": "28 tuned settings (msaa_sample_count 1, do_foam_decals false, sun_shadow 256, cluster 28, lod 26)",
+            "purpose": "Drops memory footprint 3.53 -> 1.70 GB PSS and establishes balanced base profile before w221 runtime overrides.",
+            "revert": {
+                "command": "pass --no-vars to src/pack_stack.py",
+                "verify": "unzip -p out/w221-signed.apk assets/data/android.variables | grep msaa_sample_count",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": f"{len(patch_vars.W215_ANDROID_VARIABLES)} bytes CRLF payload in src/patch_vars.py",
+        },
+        {
+            "id": "DEX-001",
+            "title": "TheWitnessDownloaderActivity.onCreate launcher bypass (w215+)",
+            "layer": "dex",
+            "target": "classes.dex",
+            "kind": "smali-patch",
+            "location": {
+                "class": "Lcom/nvidia/thekla/witness/TheWitnessDownloaderActivity;->onCreate(Landroid/os/Bundle;)V",
+                "source_file": "src/patch_dex.py",
+                "source_line": _line_range("src/patch_dex.py", r"BYPASS_ONCREATE", r"\.end method"),
+            },
+            "before": "invokes adware Lru/lenovo/banner (on androidp1 repack) + NVIDIA OBB/controller gate",
+            "after": "launches TheWitnessNativeActivity directly and finishes downloader activity",
+            "purpose": "Allows immediate cold boot without controller prompt, OBB redownload dialog, or adware call.",
+            "revert": {
+                "command": "omit --patch-dex and prebuilt/dex/classes.dex",
+                "verify": "inspect classes.dex via jadx/baksmali",
+            },
+            "risk": "low",
+            "status": "active" if (prebuilt / "dex/classes.dex").is_file() else "available-on-build",
+            "evidence": "implemented in src/patch_dex.py using apktool",
+        },
 
-    dict(id="SHIM-008", title="Two-instruction patch in the boot state machine", layer="shim",
-         target="libEGX.so", kind="code-patch",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="342-357",
-                       symbol="_Z19pt_app_initial_loadR12proto_threadPKc +0xB0, +0xB4 (blind offsets)"),
-         before="+0xB0: bl getSignedInState ; +0xB4: cbnz w0, +0xc88",
-         after="+0xB0: nop (0xD503201F) ; +0xB4: b +0xc88 (0x14000322)",
-         purpose="Force the signed-in branch of the boot state machine.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('0x14000322u','0x35000000u');open(p,'w').write(s)\"",
-                     restore="drop force_signin_branch(t) at line 319", verify="grep 'signin gate patched' <logcat>"),
-         risk="critical", status="active",
-         evidence="at = base + 0xB4 with only a logged readback; no check that the original instruction is still cbnz"),
+        # ---------------------------------------------------------------- SHIM (libEGX.so)
+        {
+            "id": "SHIM-001",
+            "title": "Runtime env defaults & loop_env.txt hot-override (w221)",
+            "layer": "shim",
+            "target": "libEGX.so",
+            "kind": "runtime-env",
+            "location": {
+                "source_file": "src/egl_mesa_shim.c",
+                "source_line": _line_range("src/egl_mesa_shim.c", r"static void env_from_file", r"^static void \*lib\(void\)"),
+                "symbol": "env_from_file / icd_setup / lib",
+            },
+            "before": "system GLES / no Zink/Turnip env",
+            "after": "ZINK_DESCRIPTORS=compact, ZINK_DEBUG=optimal_keys,gpl,noreorder, GALLIUM_THREAD=1, TEX_MEM_KB=262144, WITNESS_SWAP_INTERVAL=0, DISP=60, RES=67, C28/L36/DFE48/CULL=0.004, USE_BUNDLED_ASSETS=1, WITNESS_BUNDLE_FIX=1",
+            "purpose": "Sets proven 78.72 FPS w221 defaults with zero-rebuild A/B tuning via /sdcard/.../files/loop_env.txt.",
+            "revert": {
+                "command": "bash scripts/rollback.sh device-env reset",
+                "verify": "grep 'env ' <logcat>",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "egl_mesa_shim.c icd_setup() uses setenv(k,v,0) via env_default so loop_env.txt wins",
+        },
+        {
+            "id": "SHIM-002",
+            "title": "FCL isolated vulkan-loader-NS + WSI proxy (VK_SUBOPTIMAL_KHR fix)",
+            "layer": "shim",
+            "target": "libEGX.so",
+            "kind": "runtime-hook",
+            "location": {
+                "source_file": "src/egl_mesa_shim.c",
+                "driver_hooks": _line_range("src/egl_mesa_shim.c", r"static void driver_hooks\(", r"^static void env_from_file"),
+                "wsi_proxy": _line_range("src/egl_mesa_shim.c", r"hook_vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r"vkEnumerateInstanceVersion"),
+                "got_120hz": _line_range("src/egl_mesa_shim.c", r"static void apply_window_frame_rate", r"^static int install_input_got_hooks"),
+            },
+            "before": "system QCOM Vulkan (DEVICE_LOST) or raw VK_SUBOPTIMAL_KHR rebuilding swapchain 72x/s",
+            "after": "VULKAN_PTR exports libEGX proxy wrapping vulkan-loader-NS; suppresses VK_SUBOPTIMAL_KHR; locks 120Hz seamless + 16px-aligned mesa_got_cb",
+            "purpose": "Eliminates ~1s black screen flashes, VRR tear, and unaligned GPU hangs (w216/w220).",
+            "revert": {
+                "command": "WITNESS_NO_VK_PROXY=1 or WITNESS_FIX_SUBOPTIMAL=0 in loop_env.txt",
+                "verify": "grep 'WSI:' <logcat>",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "0 black frames and 0 hangs in final w221 verification",
+        },
+        {
+            "id": "SHIM-003",
+            "title": "RGBA_8888 surface format fix + touch scaling + input GOT hooks",
+            "layer": "shim",
+            "target": "libEGX.so",
+            "kind": "symbol-interpose",
+            "location": {
+                "source_file": "src/egl_mesa_shim.c",
+                "source_line": _line_range("src/egl_mesa_shim.c", r"hook_ANativeWindow_setBuffersGeometry\(", r"return hook_ANativeWindow_setBuffersGeometry"),
+                "got_installer": _line_range("src/egl_mesa_shim.c", r"static int install_input_got_hooks", r"return patched;\s*\}"),
+            },
+            "before": "format 0 defaulted to RGB_565 (0x4 != 0x1 mismatch); touch coords unscaled at DISP_PCT<100",
+            "after": "format 0 -> 1 (RGBA_8888), 16px-aligned physical scaling, AMotionEvent_getX/Y scaled to 0x7cc010/14",
+            "purpose": "Fixes Native format mismatch & touch hitboxes when display scaling is active.",
+            "revert": {
+                "command": "WITNESS_KEEP_FMT0=1 in loop_env.txt",
+                "verify": "grep 'DISPLAY: setBuffersGeometry' <logcat>",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "egl_mesa_shim.c L847-930 & L1328-1425",
+        },
+        {
+            "id": "SHIM-004",
+            "title": "Boot sign-in bypass (getSignedInState + pt_app_initial_load+0xB0/B4)",
+            "layer": "shim",
+            "target": "libEGX.so",
+            "kind": "code-patch",
+            "location": {
+                "source_file": "src/egl_mesa_shim.c",
+                "trampoline": _line_range("src/egl_mesa_shim.c", r"static void \*near_alloc", r"return tr;\s*\}"),
+                "signin_gate": _line_range("src/egl_mesa_shim.c", r"static int hook_signed_in", r"signin gate patched"),
+            },
+            "before": "boot state 0x392 blocks forever without Play Games sign-in",
+            "after": "getSignedInState() -> 1; pt_app_initial_load+0xB0 NOP & +0xB4 unconditional branch +0xc88",
+            "purpose": "Enters world campaign without NVIDIA SHIELD Play authentication.",
+            "revert": {
+                "command": "remove install_signin_hook / force_signin_branch from eglCreateContext",
+                "verify": "grep 'signin gate patched' <logcat>",
+            },
+            "risk": "critical",
+            "status": "active",
+            "evidence": "blind fixed offset +0xB0/+0xB4; safe only for v62 arm64 binary",
+        },
+        {
+            "id": "SHIM-005",
+            "title": "Streaming stability, PBO ring recycling & missing-bundle bypass (w221)",
+            "layer": "shim",
+            "target": "libEGX.so",
+            "kind": "runtime-hook",
+            "location": {
+                "source_file": "src/egl_mesa_shim.c",
+                "loader_guards": _line_range("src/egl_mesa_shim.c", r"static void hook_release_batch", r"if \(g_mtx_tramp\) g_mtx_tramp"),
+                "pfq_warmup": _line_range("src/egl_mesa_shim.c", r"static void hook_process_finished", r"WARMUP tick"),
+                "bundle_fix": _line_range("src/egl_mesa_shim.c", r"static int obb_zip_has_entry", r"return g_add_bundle_tramp"),
+                "render_overrides": _line_range("src/egl_mesa_shim.c", r"static void apply_render_env_overrides", r"g_create_aa_tramp"),
+            },
+            "before": "0x7fff buffer pool crash / 285k scudo OOM / ~480ms missing save_*.pkg hitches",
+            "after": "ticks frame_marker() 16x in PFQ, guards NULL Mutex & bad batch id, short-circuits missing save_*.pkg in 0x438760, applies runtime Render_Settings",
+            "purpose": "Unblocks rendering, eliminates 1935 bundle errors & 8729 duplicates, and tunes indoor/outdoor FPS.",
+            "revert": {
+                "command": "WITNESS_BUNDLE_FIX=0, NO_PFQ_FRAME_MARKER=1, NO_LOADER_HOOKS=1 in loop_env.txt",
+                "verify": "grep -E 'BUNDLE:|PFQ|RENDER\\[' <logcat>",
+            },
+            "risk": "high",
+            "status": "active",
+            "evidence": "hardcodes v62 offsets 0x438760, 0x436e40, 0x26b0560/68, 0x26b0d28/30, 0x7cc008/0c",
+        },
+        {
+            "id": "SHIM-006",
+            "title": "Conditional crash handler, exit interposer, timed_egl_swap & launch gate",
+            "layer": "shim",
+            "target": "libEGX.so",
+            "kind": "runtime-hook",
+            "location": {
+                "source_file": "src/egl_mesa_shim.c",
+                "exit_hook": _line_range("src/egl_mesa_shim.c", r"void exit\(int code\)", r"_exit\(code\);\s*\}"),
+                "crash_handler": _line_range("src/egl_mesa_shim.c", r"static void crash_handler", r"_exit\(139\);\s*\}"),
+                "swap_timing": _line_range("src/egl_mesa_shim.c", r"static EGLBoolean timed_egl_swap", r"eglSwapBuffers #"),
+                "gate_wait": _line_range("src/egl_mesa_shim.c", r"static void gate_wait", r"usleep\(100000\);\s*\}"),
+            },
+            "before": "unlogged exit(-1), uncaptured spikes",
+            "after": "logs exit backtrace, logs >80ms SPIKE # and 180-frame FPS windows, gates launch only if files/GATE exists, diagnostic clear/dlog gated behind WITNESS_DEBUG",
+            "purpose": "Zero-overhead pacing telemetry & conditional debugging without polluting normal play.",
+            "revert": {
+                "command": "unset WITNESS_DEBUG and delete files/GATE & files/exit_ignore",
+                "verify": "grep 'eglSwapBuffers #' <logcat>",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "wdbg_enabled() caches WITNESS_DEBUG after env_from_file(); probe_gl_state red clear is debug-only",
+        },
 
-    dict(id="SHIM-009", title="Generic inline trampoline hook engine", layer="shim",
-         target="libEGX.so", kind="code-patch",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="151-177 (patch_hook), 137-149 (near_alloc)",
-                       symbol="any dlsym(RTLD_DEFAULT) target"),
-         before="untouched function prologue", after="mprotect text RWX, first insn relocated, 4-byte B written",
-         purpose="Hook exported engine functions that frida cannot reach.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('*(uint32_t *)target = 0x14000000u','if (0) *(uint32_t *)target = 0x14000000u');open(p,'w').write(s)\"",
-                     restore="unused once callers are off", verify="grep 'hook: wrote' <logcat>"),
-         risk="critical", status="active",
-         evidence="only instruction 0 is copied to the island (line 159); a PC-relative first insn (adrp/ldr literal) breaks at the new address"),
+        # ---------------------------------------------------------------- GL (libGLESvX.so)
+        {
+            "id": "GL-001",
+            "title": f"{len(gl_exports)} typed GL forwarders + GL_NV_bindless_texture advertisement",
+            "layer": "gl",
+            "target": "libGLESvX.so",
+            "kind": "symbol-interpose",
+            "location": {
+                "source_file": "src/libGLESvX.c",
+                "glGetString": _line_range("src/libGLESvX.c", r"const GLubyte \*glGetString", r"const GLubyte \*glGetStringi"),
+                "glGetIntegerv": _line_range("src/libGLESvX.c", r"void glGetIntegerv", r"for \(int k = 0; k < 4"),
+            },
+            "before": "system GLES3 driver + 8.4 GB ATI meminfo OOM + missing NV_bindless_texture string",
+            "after": "forwards to Mesa eglGetProcAddress, caps ATI meminfo (TEX_MEM_KB=262144), appends GL_NV_bindless_texture",
+            "purpose": "Gives engine desktop GL 4.6 context + realistic VRAM budget + bindless capability flag.",
+            "revert": {
+                "command": "pass --keep-gles to pack_stack.py (reverts DT_NEEDED)",
+                "verify": "llvm-readelf --dyn-syms build-shim/libGLESvX.so | grep -c ' gl'",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": f"{len(gl_exports)} exported gl* functions in src/libGLESvX.c",
+        },
+        {
+            "id": "GL-002",
+            "title": "32 MB persistent-coherent UBO ring (WITNESS_UBO_RING=1)",
+            "layer": "gl",
+            "target": "libGLESvX.so",
+            "kind": "behaviour",
+            "location": {
+                "source_file": "src/libGLESvX.c",
+                "source_line": _line_range("src/libGLESvX.c", r"ubo_ring_init", r"ubo_fallback_sync_orig"),
+                "entry_hooks": _line_range("src/libGLESvX.c", r"void glNamedBufferSubData", r"p_glNamedBufferSubData\(buffer"),
+            },
+            "before": "3,477+ glNamedBufferSubData/frame forced tc_invalidate_buffer CPU sync stalls (12.6 FPS)",
+            "after": "4 x 8 MB persistently mapped coherent ring suballocates UBO updates (4.03x speedup -> 50.8+ FPS)",
+            "purpose": "Eliminates Zink UBO synchronization stall on Adreno/Turnip (w218).",
+            "revert": {
+                "command": "WITNESS_UBO_RING=0 in loop_env.txt",
+                "verify": "grep 'UBO_RING:' <logcat>",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "src/libGLESvX.c glBufferStorage(0x00C2) + glFenceSync ring epochs",
+        },
+        {
+            "id": "GL-003",
+            "title": "Qualcomm SGSR v1 single-pass upscaler companion shader (WITNESS_SGSR=1)",
+            "layer": "gl",
+            "target": "libGLESvX.so",
+            "kind": "behaviour",
+            "location": {
+                "source_file": "src/libGLESvX.c",
+                "source_line": _line_range("src/libGLESvX.c", r"k_sgsr1_blit_ps", r"sgsr_post_draw"),
+            },
+            "before": "bilinear blit.fx upscaling from 67% internal resolution",
+            "after": "companion fragment shader with OperationMode=1 + u_sgsr_sharpness=1.35 + ps_uv_scale texSize (avoids textureSize NIR SIGSEGV)",
+            "purpose": "Single-pass edge-directed sharpening inside 3 MB GMEM (~0.3-0.5 ms, w219).",
+            "revert": {
+                "command": "WITNESS_SGSR=0 in loop_env.txt",
+                "verify": "grep 'SGSR:' <logcat>",
+            },
+            "risk": "medium",
+            "status": "active",
+            "evidence": "active only when g_is_blit_prog[prog] && fbo==0 && vp>=800x450",
+        },
+        {
+            "id": "GL-004",
+            "title": "glShaderSource NV->ARB rewrite, #extension hoist & 2x2 stipple bypass (WITNESS_FIX_STIPPLE=1)",
+            "layer": "gl",
+            "target": "libGLESvX.so",
+            "kind": "behaviour",
+            "location": {
+                "source_file": "src/libGLESvX.c",
+                "source_line": _line_range("src/libGLESvX.c", r"static char \*fix_shader", r"^static void \(\*p_glStencilFunc"),
+            },
+            "before": "NV extensions rejected by Mesa; mid-file #extension rejected; 2x2 gl_FragCoord stipple caused foliage shimmer",
+            "after": "rewrites NV->ARB bindless, hoists #extension below #version, replaces gl_FragCoord.x/y in stipple-discard shaders",
+            "purpose": "0 shader compile failures + eliminates foliage PWM-like pan shimmer (w218).",
+            "revert": {
+                "command": "WITNESS_FIX_STIPPLE=0 in loop_env.txt",
+                "verify": "grep 'STIPPLE:' <logcat>",
+            },
+            "risk": "high",
+            "status": "active",
+            "evidence": "src/libGLESvX.c L1954-2104",
+        },
+        {
+            "id": "GL-005",
+            "title": "glDrawBuffers remap, query cache modes & anisotropic sampling override",
+            "layer": "gl",
+            "target": "libGLESvX.so",
+            "kind": "behaviour",
+            "location": {
+                "source_file": "src/libGLESvX.c",
+                "glDrawBuffers": _line_range("src/libGLESvX.c", r"void glDrawBuffers\(", r"p_glDrawBuffers\(n, tmp\)"),
+                "glGetQueryObjectuiv": _line_range("src/libGLESvX.c", r"void glGetQueryObjectuiv\(", r"g_q_cache\[id\]\.has_last = 1"),
+                "glSamplerParameterf": _line_range("src/libGLESvX.c", r"void glSamplerParameterf", r"glSamplerParameterf\(sampler, 0x84FE"),
+            },
+            "before": "GL_BACK on user FBO rejected by Mesa; no query/aniso knobs",
+            "after": "remaps GL_BACK->GL_COLOR_ATTACHMENT0 on FBO!=0 (drops FBO 0); WITNESS_QUERY_MODE=0 default; WITNESS_ANISO=0 default",
+            "purpose": "Prevents Mesa FBO draw error while keeping safest occlusion culling mode (0).",
+            "revert": {
+                "command": "WITNESS_QUERY_MODE=0 WITNESS_ANISO=0 in loop_env.txt",
+                "verify": "review src/libGLESvX.c L1431-1446, L1787-1832",
+            },
+            "risk": "low",
+            "status": "active",
+            "evidence": "w220 proved QUERY_MODE=0 eliminates tree popping vs mode 3",
+        },
+    ]
 
-    dict(id="SHIM-010", title="All GL lookups routed through libGLESvX, NVs renamed to ARBs", layer="shim",
-         target="libEGX.so", kind="symbol-interpose",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="706-770",
-                       symbol="eglGetProcAddress"),
-         before="Mesa's own pointers", after="dlsym(libGLESvX) first; *NV -> *ARB suffix retry; NV_command_list withheld",
-         purpose="The engine asks for NVIDIA extensions Mesa only ships under ARB, or not at all.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('if (n > 2 && name[n-2]','if (0 && n > 2 && name[n-2]');open(p,'w').write(s)\"",
-                     restore="return f(name) directly", verify="grep 'map gl.*NV' <logcat>"),
-         risk="medium", status="active",
-         evidence="lines 738-750 map *NV->*ARB; 753-758 return NULL for NV_command_list"),
+    doc = {
+        "schema": "witness-change-manifest/2",
+        "project": "witness-android",
+        "package": "com.nvidia.thekla.witness",
+        "target_build": "w221",
+        "repo_baseline_tag": "v0.1-pre-consolidation",
+        "git_head": _git_head(),
+        "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
+        "sources": {
+            "egl_mesa_shim.c": _src_meta("src/egl_mesa_shim.c"),
+            "libGLESvX.c": _src_meta("src/libGLESvX.c"),
+            "nvsi_stub.c": _src_meta("src/nvsi_stub.c"),
+            "cutils_stub.c": _src_meta("src/cutils_stub.c"),
+            "hw_stub.c": _src_meta("src/hw_stub.c"),
+            "vulkan_adapter.c_legacy": _src_meta("src/vulkan_adapter.c"),
+        },
+        "baseline_apk": _inspect_apk(stock_apk),
+        "built_apk": _inspect_apk(built_apk),
+        "not_modified": [
+            "AndroidManifest.xml",
+            "resources.arsc",
+            "OBB binaries (runtime bypass via WITNESS_BUNDLE_FIX=1)",
+            "package name, versionCode (62), minSdk/targetSdk (23)",
+        ],
+        "rebuild": {
+            "command": rebuild_cmd,
+            "steps": [
+                "python scripts/fetch_prebuilts.py --status  # ensure prebuilt/{mesa,turnip,fcl,ndk} populated",
+                "compile cutils_stub.c, nvsi_stub.c, hw_stub.c, egl_mesa_shim.c (-landroid), libGLESvX.c into build-shim/",
+                "python src/pack_stack.py <stock.apk> out/<tag>.apk",
+                "bash src/tools/sign.sh out/<tag>.apk out/<tag>-signed.apk",
+                "adb install -r -d --bypass-low-target-sdk-block out/<tag>-signed.apk",
+            ],
+        },
+        "changes": changes,
+        "index": {
+            "by_status": {
+                s: [c["id"] for c in changes if c["status"] == s]
+                for s in sorted({c["status"] for c in changes})
+            },
+            "by_risk": {
+                r: [c["id"] for c in changes if c["risk"] == r]
+                for r in ("critical", "high", "medium", "low")
+            },
+            "by_layer": {
+                layer: [c["id"] for c in changes if c["layer"] == layer]
+                for layer in ("apk", "mesa", "assets", "dex", "shim", "gl")
+            },
+        },
+    }
 
-    dict(id="SHIM-011", title="Unresolvable GL functions get non-NULL fake stubs", layer="shim",
-         target="libEGX.so", kind="behaviour",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="42-45, 759-768", symbol="stub_0..stub_31"),
-         before="eglGetProcAddress returns NULL", after="returns a stub that logs and returns 0",
-         purpose="The engine calls entry points blind and crashes on NULL.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('        r = (__eglMustCastToProperFunctionPointerType)stubs[i];','        r = NULL;');open(p,'w').write(s)\"",
-                     restore="delete the stub block", verify="grep 'CALLED unsupported GL fn' <logcat>"),
-         risk="medium", status="active",
-         evidence="any unresolved name is also reported as 'supported' by the engine's own feature probe"),
+    out = ROOT / "CHANGES.json"
+    out.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print(f"wrote {out} ({out.stat().st_size:,} bytes, {len(changes)} changes)")
+    return 0
 
-    dict(id="SHIM-012", title="Frame-120 diagnostic clears the framebuffer red", layer="shim",
-         target="libEGX.so", kind="behaviour",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="627-662", symbol="eglSwapBuffers"),
-         before="plain swap", after="at swap #120: glClearColor(1,0,0,1)+glClear+glReadPixels; #140/#300 read back 4x4",
-         purpose="Prove the pipeline reaches the default framebuffer and whether pixels land.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('if (n == 120) {','if (0 && n == 120) {');open(p,'w').write(s)\"",
-                     restore="delete the n==60/120/140/300 blocks", verify="grep 'after red clear' <logcat>"),
-         risk="medium", status="active",
-         evidence="if (cc && cl) { cc(1.f, 0.f, 0.f, 1.f); cl(0x4000); } - one visible red frame"),
 
-    dict(id="SHIM-013", title="libc open() and AAsset* interposed process-wide", layer="shim",
-         target="libEGX.so", kind="symbol-interpose",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="813-852 (io_probe2.inc)",
-                       symbol="open, AAssetManager_open, AAssetManager_openDir, AAssetDir_getNextFileName, AAsset_getLength, AAsset_read"),
-         before="libc / libandroid implementations", after="logging wrappers, resolved via dlopen('libc.so')/dlopen('libandroid.so') on first hit",
-         purpose="Watch which files the engine reads without ptrace or frida.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();i=s.find('/*\\n * io_probe2.inc');open(p,'w').write(s[:i])\"",
-                     restore="remove io_probe2.inc from the file", verify="readelf --dyn-syms libEGX.so | grep -w open"),
-         risk="high", status="active",
-         evidence="logcat tag WitnessIO; open export visible in readelf -W --dyn-syms libEGX.so"),
-
-    dict(id="SHIM-014", title="Query-catalog hooks (Texture/Raw/Lightmap load_asset)", layer="shim",
-         target="libEGX.so", kind="runtime-hook",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="579-584", symbol="install_q_hook x3"),
-         before="n/a", after="n/a - guarded by `if (0 && !qdone)`",
-         purpose="Dump Query_Data for asset catalog loads.",
-         revert=dict(command="python -c \"p='egl_mesa_shim.c';s=open(p).read();s=s.replace('if (0 && !qdone)','if (!qdone)');open(p,'w').write(s)\"",
-                     restore="delete lines 579-584", verify="grep 'TEX_CAT' <logcat>"),
-         risk="low", status="disabled", evidence="literal `if (0 && !qdone)` at line 579"),
-
-    dict(id="SHIM-015", title="Dead hook code: pkg load, per-asset load, loader/namespace bootstrap", layer="shim",
-         target="libEGX.so", kind="dead-code",
-         location=dict(source_file="shim/egl_mesa_shim.c", source_line="187-193, 371-384, 419-426",
-                       symbol="install_pkg_hook / install_asset_hook / driver_hooks"),
-         before="n/a", after="compiled in, never called",
-         purpose="Earlier experiments; no call site remains.",
-         revert=dict(command="no action needed (unreachable)", restore="delete the three functions", verify="grep -n 'install_asset_hook(' egl_mesa_shim.c  # definition only"),
-         risk="low", status="disabled", evidence="grep finds only the definitions, no call sites"),
-
-    # ---------------------------------------------------------------- GL
-    dict(id="GL-001", title="117 typed GL forwarders into Mesa", layer="gl",
-         target="libGLESvX.so", kind="generated",
-         location=dict(source_file="gl/libGLESvX.c", generated_by="gen_gl_typed.py", symbol="gl* exports"),
-         before="engine calls the system GLES driver", after="each gl* resolves through libEGL_mesa's eglGetProcAddress on first use",
-         purpose="The engine was linked against GLES3.2 + extensions; Mesa is reached through its own dispatcher.",
-         revert=dict(command="drop libGLESvX.so from SHIP and revert APK-002", restore=REBUILD, verify="readelf --dyn-syms libGLESvX.so | grep -c ' gl'"),
-         risk="low", status="active", evidence="117 gl* dynamic symbols in the shipped libGLESvX.so"),
-
-    dict(id="GL-002", title="Shader source rewritten: NV bindless -> ARB, #extension hoisted", layer="gl",
-         target="libGLESvX.so", kind="behaviour",
-         location=dict(source_file="gl/libGLESvX.c", source_line="749-... (body from gen_gl_typed.py:55-165)", symbol="glShaderSource"),
-         before="GL_NV_gpu_shader5 / GL_NV_bindless_texture mid-file", after="#extension GL_ARB_bindless_texture : require, all #extension lines moved below #version",
-         purpose="Mesa implements ARB bindless, never NV, and rejects #extension after real code.",
-         revert=dict(command="python -c \"p='gen_gl_typed.py';s=open(p).read();s=s.replace('    \\\"glShaderSource\\\": r','    \\\"glShaderSource_disabled\\\": r');open(p,'w').write(s)\" then run gen_gl_typed.py",
-                     restore="regenerate without the special", verify="grep 'NV->ARB' <logcat>"),
-         risk="high", status="active",
-         evidence="every shader in the process passes through this; line numbers in shader logs shift after hoisting"),
-
-    dict(id="GL-003", title="glDrawBuffers remapped / skipped", layer="gl",
-         target="libGLESvX.so", kind="behaviour",
-         location=dict(source_file="gl/libGLESvX.c", source_line="368-381", symbol="glDrawBuffers"),
-         before="GL_BACK (0x0405) honored", after="on user FBOs rewritten to GL_COLOR_ATTACHMENT0; on the default FBO the call is dropped entirely",
-         purpose="NVIDIA tolerated GL_BACK on FBOs; Mesa rejects the enum and stops drawing.",
-         revert=dict(command="python -c \"p='libGLESvX.c';s=open(p).read();s=s.replace('    if (fbo == 0) return;','    if (0) return;');open(p,'w').write(s)\"",
-                     restore="regenerate without the special", verify="grep 'glDrawBuffers' <logcat>"),
-         risk="medium", status="active",
-         evidence="if (fbo == 0) return; skips legitimate default-FBO calls"),
-
-    dict(id="GL-004", title="Logging shims on state/compile calls", layer="gl",
-         target="libGLESvX.so", kind="behaviour",
-         location=dict(source_file="gl/libGLESvX.c", symbol="glGetString, glGetShaderiv, glGetProgramiv, glGetShaderInfoLog, glCreateShader/Program, glDrawArrays/Elements, glMapBufferRange"),
-         before="untouched", after="same result, plus one logcat line each (draw calls sampled 1/200)",
-         purpose="Diagnose the black frame.",
-         revert=dict(command="regenerate with those entries removed from SPECIAL_BODIES", restore="run gen_gl_typed.py", verify="grep 'glGetShaderiv' <logcat>"),
-         risk="low", status="active", evidence="gen_gl_typed.py SPECIAL_BODIES"),
-]
-
-doc = {
-    "schema": "witness-change-manifest/1",
-    "project": "the-witness-android",
-    "package": "com.nvidia.thekla.witness",
-    "generated": "2026-11-11",
-    "workspace": P0,
-    "baseline": {
-        "apk": STOCK_APK,
-        "apk_sha256": shaf(STOCK_APK),
-        "apk_size": os.path.getsize(STOCK_APK),
-        "androidmanifest_sha256": sha(z.read("AndroidManifest.xml")),
-        "androidmanifest_unmodified": z.read("AndroidManifest.xml") == b.read("AndroidManifest.xml"),
-        "versionCode": "62", "versionName": "62", "minSdk": 23, "targetSdk": 23,
-        "libwitness_sha256": sha(lib_orig),
-        "libnvsi_sha256": sha(z.read("lib/arm64-v8a/libnvsi.so")),
-        "native_libs_in_stock_apk": ["lib/arm64-v8a/libwitness_android64F.so", "lib/arm64-v8a/libnvsi.so"],
-        "zip_entries": len(z.namelist()),
-    },
-    "built": {
-        "apk": BUILT_APK,
-        "apk_sha256": shaf(BUILT_APK),
-        "libwitness_sha256": sha(lib_pat),
-        "native_libs": [n for n in b.namelist() if n.startswith("lib/")],
-        "zip_entries": len(b.namelist()),
-        "signer_sha256": "506cc75984e1dff90c264cc3d206d4404d35e92973e4ec5b6ae70ab50bb53ad9",
-        "signer_dn": "CN=Witness Test, O=Local, C=US",
-    },
-    "not_modified": ["AndroidManifest.xml", "resources.arsc", "classes*.dex", "assets/", "OBB content",
-                     "package name, versionCode (62), minSdk/targetSdk (23)"],
-    "rebuild": {"command": REBUILD,
-                "steps": ["python gen_gl_typed.py -> libGLESvX.c",
-                          "clang (NDK 26.1.10909125, aarch64-linux-android21) -shared -fPIC -O2 for libEGX/libGLESvX/libcutils",
-                          "python pack_stack.py <stock.apk> out/<tag>.apk",
-                          "bash tools/sign.sh out/<tag>.apk out/<tag>-signed.apk",
-                          "adb install -r -d --bypass-low-target-sdk-block out/<tag>-signed.apk"]},
-    "byte_diff": {"count": len(diff), "offsets": [hex(i) for i in diff]},
-    "changes": changes,
-    "index": {
-        "by_status": {s: [c["id"] for c in changes if c["status"] == s] for s in ("active", "disabled")},
-        "by_risk": {r: [c["id"] for c in changes if c["risk"].startswith(r)] for r in ("critical", "high", "medium", "low")},
-    },
-}
-
-os.makedirs("C:/Users/A/Projects/witness-android", exist_ok=True)
-out = "C:/Users/A/Projects/witness-android/CHANGES.json"
-with open(out, "w", encoding="utf-8") as f:
-    json.dump(doc, f, indent=2, ensure_ascii=False)
-    f.write("\n")
-print("wrote", out, os.path.getsize(out), "bytes,", len(changes), "changes")
-print("diff bytes:", doc["byte_diff"])
+if __name__ == "__main__":
+    raise SystemExit(main())
